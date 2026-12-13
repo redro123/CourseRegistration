@@ -1,0 +1,256 @@
+openapi: 3.0.3
+info:
+  title: Course Registration API
+  version: 1.0.0
+  description: >-
+    Bounded API for enrolling learners in one course offering, dropping an enrollment,
+    and inspecting capacity and the FIFO waitlist. An ineligible learner at the front
+    of the waitlist is skipped for the current promotion attempt but retained for later
+    re-evaluation. Duplicate enrollment requests return the existing active registration.
+servers:
+  - url: http://localhost:5000
+    description: Local development (replace with the URL printed by `dotnet run`)
+tags:
+  - name: Registrations
+    description: Enrollment and drop operations for a course offering
+  - name: Offering status
+    description: Capacity and waitlist queries
+paths:
+  /api/offerings/{offeringId}/registrations:
+    parameters:
+      - $ref: '#/components/parameters/OfferingId'
+    post:
+      tags: [Registrations]
+      operationId: enrollLearner
+      summary: Enroll a learner or add them to the waitlist
+      description: >-
+        If an active registration already exists for this learner and offering, the
+        existing registration is returned unchanged. If capacity remains, an eligible
+        learner is enrolled; otherwise the eligible learner is added to the FIFO waitlist.
+        Learners who do not satisfy the prerequisite are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrollmentRequest'
+            examples:
+              enroll:
+                summary: Enroll learner 101
+                value:
+                  learnerId: 101
+      responses:
+        '200':
+          description: Registration created or existing active registration returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegistrationResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/UnexpectedError'
+        '422':
+          description: Learner does not satisfy the prerequisite
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /api/offerings/{offeringId}/registrations/{learnerId}:
+    parameters:
+      - $ref: '#/components/parameters/OfferingId'
+      - $ref: '#/components/parameters/LearnerId'
+    delete:
+      tags: [Registrations]
+      operationId: dropEnrollment
+      summary: Drop an enrolled learner
+      description: >-
+        Drops an enrolled learner and, within the same in-memory critical section,
+        promotes the earliest eligible waitlisted learner. Ineligible waitlisted learners
+        are skipped but retained. A waitlisted registration cannot be dropped using this operation.
+      responses:
+        '200':
+          description: Enrollment dropped; promotion result is included in the message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegistrationResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/UnexpectedError'
+        '409':
+          description: No active enrollment exists, the learner already dropped, or the registration is waitlisted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /api/offerings/{offeringId}/capacity:
+    parameters:
+      - $ref: '#/components/parameters/OfferingId'
+    get:
+      tags: [Offering status]
+      operationId: getOfferingCapacity
+      summary: Get capacity and current enrollment count
+      responses:
+        '200':
+          description: Capacity snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CapacityResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/UnexpectedError'
+  /api/offerings/{offeringId}/waitlist:
+    parameters:
+      - $ref: '#/components/parameters/OfferingId'
+    get:
+      tags: [Offering status]
+      operationId: getOfferingWaitlist
+      summary: Get the waitlist in FIFO order
+      description: Waitlist position is one-based and reflects current queue order.
+      responses:
+        '200':
+          description: Waitlisted registrations ordered by ascending waitlist sequence
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RegistrationResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/UnexpectedError'
+components:
+  parameters:
+    OfferingId:
+      name: offeringId
+      in: path
+      required: true
+      description: Positive identifier of the course offering
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+      example: 1
+    LearnerId:
+      name: learnerId
+      in: path
+      required: true
+      description: Positive identifier of the learner
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+      example: 101
+  schemas:
+    EnrollmentRequest:
+      type: object
+      additionalProperties: false
+      required: [learnerId]
+      properties:
+        learnerId:
+          type: integer
+          format: int64
+          minimum: 1
+          example: 101
+    RegistrationResult:
+      type: object
+      additionalProperties: false
+      required: [registrationId, learnerId, status, waitlistPosition, message]
+      properties:
+        registrationId:
+          type: integer
+          format: int64
+          example: 1
+        learnerId:
+          type: integer
+          format: int64
+          example: 101
+        status:
+          type: string
+          enum: [Enrolled, Waitlisted, Dropped]
+        waitlistPosition:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: One-based position when status is Waitlisted; otherwise null.
+          example: null
+        message:
+          type: string
+          example: Learner enrolled successfully.
+    CapacityResult:
+      type: object
+      additionalProperties: false
+      required: [offeringId, capacity, enrolled, available]
+      properties:
+        offeringId:
+          type: integer
+          format: int64
+          example: 1
+        capacity:
+          type: integer
+          minimum: 1
+          example: 2
+        enrolled:
+          type: integer
+          minimum: 0
+          example: 2
+        available:
+          type: integer
+          minimum: 0
+          example: 0
+    ApiError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: Learner does not satisfy the prerequisite and cannot register.
+    ProblemDetails:
+      type: object
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+        status:
+          type: integer
+          example: 500
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri-reference
+  responses:
+    UnexpectedError:
+      description: Unexpected server-side failure. Internal exception details are not exposed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    BadRequest:
+      description: An identifier or request value is invalid
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    NotFound:
+      description: The offering or learner does not exist
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
